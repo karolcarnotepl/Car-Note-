@@ -125,6 +125,17 @@
 
   /* ============ HELPERS ============ */
   function fmtNum(n){ if(n===null||n===undefined||isNaN(n)) return '–'; return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g,' '); }
+  // Kwota w złotówkach, np. „1 234,50 zł”
+  function fmtPLN(n){ return Number(n||0).toLocaleString('pl-PL',{style:'currency', currency:'PLN'}); }
+  // Odczyt kwoty z pola: działa z przecinkiem i kropką; puste pole = brak kosztu (null)
+  function parseCost(s){
+    s = String(s==null?'':s).replace(/\s/g,'').replace(',','.');
+    if(s==='') return null;
+    var n = parseFloat(s);
+    return isNaN(n) ? null : Math.round(n*100)/100;
+  }
+  // Kwota do wpisania w pole przy edycji, np. 1234.5 → „1234,50”
+  function costInputValue(n){ return n==null ? '' : n.toFixed(2).replace('.',','); }
   function todayISO(){ var d=new Date(); return d.toISOString().slice(0,10); }
   function toDate(iso){ return new Date(iso+'T00:00:00'); }
   function fmtDate(iso){ if(!iso) return '–'; return toDate(iso).toLocaleDateString('pl-PL',{day:'2-digit',month:'2-digit',year:'numeric'}); }
@@ -374,27 +385,35 @@
       if(state.mode==='local') persistLocal();
       render();
     },
-    addItem: function(vehicleId, data){
+    addItem: function(vehicleId, data, extra){
       data.createdAt = Date.now();
       data.id = genId();
       ensureHistory(data); // data i przebieg z formularza = pierwszy wpis w historii
+      // koszt i warsztat z formularza też trafiają do tego pierwszego wpisu
+      if(extra && (extra.cost!=null || extra.workshop)){
+        if(!data.history.length) data.history.push({id:genId(), date:null, mileage:null});
+        data.history[0].cost = extra.cost;
+        data.history[0].workshop = extra.workshop;
+      }
       (state.itemsByVehicle[vehicleId]=state.itemsByVehicle[vehicleId]||[]).push(data);
       if(state.mode==='local') persistLocal();
       render();
     },
-    updateItem: function(vehicleId, itemId, patch){
+    updateItem: function(vehicleId, itemId, patch, extra){
       var arr = state.itemsByVehicle[vehicleId]||[];
       var it = arr.find(function(x){return x.id===itemId;});
       if(it){
         Object.assign(it, patch);
-        // Edycja daty/przebiegu w formularzu poprawia najnowszy wpis w historii
+        // Edycja daty, przebiegu, kosztu i warsztatu w formularzu poprawia najnowszy wpis w historii
         if('lastDate' in patch){
           ensureHistory(it);
-          if(it.history.length){
-            it.history[0].date = patch.lastDate;
-            it.history[0].mileage = patch.lastMileage;
-          } else if(patch.lastDate || patch.lastMileage!=null){
-            it.history.push({id:genId(), date:patch.lastDate, mileage:patch.lastMileage});
+          var newest = it.history[0];
+          var hasData = patch.lastDate || patch.lastMileage!=null || (extra && (extra.cost!=null || extra.workshop));
+          if(!newest && hasData){ newest = {id:genId()}; it.history.push(newest); }
+          if(newest){
+            newest.date = patch.lastDate;
+            newest.mileage = patch.lastMileage;
+            if(extra){ newest.cost = extra.cost; newest.workshop = extra.workshop; }
           }
           syncLast(it);
         }
@@ -410,6 +429,15 @@
       entry.id = genId();
       it.history.push(entry);
       syncLast(it);
+      if(state.mode==='local') persistLocal();
+      render();
+    },
+    updateHistoryEntry: function(vehicleId, itemId, entryId, patch){
+      var it = (state.itemsByVehicle[vehicleId]||[]).find(function(x){return x.id===itemId;});
+      if(!it) return;
+      var h = it.history.find(function(x){return x.id===entryId;});
+      if(h) Object.assign(h, patch);
+      syncLast(it); // zmiana daty może zmienić kolejność wpisów
       if(state.mode==='local') persistLocal();
       render();
     },
@@ -482,6 +510,21 @@
       '<div class="gauge-tile t-danger"><div class="gv">'+counts.overdue+'</div><div class="gl">Przeterminowane</div></div>'+
       '<div class="gauge-tile t-warn"><div class="gv">'+counts.soon+'</div><div class="gl">Zbliża się</div></div>'+
       '<div class="gauge-tile t-ok"><div class="gv">'+counts.ok+'</div><div class="gl">Aktualne</div></div>'+
+    '</div>';
+    // Podsumowanie kosztów: suma kosztów ze wszystkich wpisów historii tego auta (razem z naprawami)
+    var thisYear = String(new Date().getFullYear());
+    var costAll = 0, costYear = 0;
+    items.forEach(function(it){
+      (it.history||[]).forEach(function(h){
+        if(h.cost==null) return;
+        costAll += h.cost;
+        if(h.date && h.date.slice(0,4)===thisYear) costYear += h.cost;
+      });
+    });
+    html += '<div class="cost-card">'+
+      '<div class="card-label">Koszty</div>'+
+      '<div><span class="cost-val">'+fmtPLN(costAll)+'</span><span class="cost-sub">razem</span></div>'+
+      '<div><span class="cost-val">'+fmtPLN(costYear)+'</span><span class="cost-sub">w '+thisYear+' r.</span></div>'+
     '</div>';
     html += '</section>';
 
@@ -672,6 +715,8 @@
     var initialIsRepairs = it.category==='repairs';
     var initialHints = fieldHintsFor(it.category);
     var yearsVal = it.intervalMonths ? (Math.round((it.intervalMonths/12)*2)/2) : '';
+    // koszt i warsztat pokazujemy z najnowszego wpisu w historii
+    var newestEntry = (it.history && it.history[0]) || {};
 
     var html =
       '<div class="modal-head"><h3>'+(isEdit?'Edytuj pozycję':'Nowa pozycja')+'</h3><button class="icon-btn" data-close>'+icon('x')+'</button></div>'+
@@ -686,6 +731,10 @@
         '<div class="field-row">'+
           '<div class="field"><label id="lblDate">'+(initialIsRepairs?'Data naprawy':'Data ostatniej wymiany')+'</label><input id="fILastDate" type="date" value="'+(it.lastDate||'')+'"></div>'+
           '<div class="field"><label id="lblMileage">Przebieg'+(initialIsRepairs?' (opcjonalnie)':' przy wymianie')+'</label><input id="fILastKm" type="number" value="'+(it.lastMileage!=null?it.lastMileage:'')+'" placeholder="km"></div>'+
+        '</div>'+
+        '<div class="field-row">'+
+          '<div class="field"><label>Koszt (zł)</label><input id="fICost" type="text" inputmode="decimal" value="'+costInputValue(newestEntry.cost)+'" placeholder="np. 350,00"></div>'+
+          '<div class="field"><label>Warsztat</label><input id="fIWorkshop" value="'+escapeHtml(newestEntry.workshop||'')+'" placeholder="np. Auto-Serwis Kowalski"></div>'+
         '</div>'+
         '<div class="field"><label>Notatki</label><input id="fINotes" value="'+escapeHtml(it.notes||'')+'" placeholder="'+escapeHtml(initialHints.notes)+'"></div>'+
       '</div>'+
@@ -753,7 +802,11 @@
         data.intervalKm = null;
         data.intervalMonths = saveMeta.fixedYears*12;
       }
-      if(isEdit) Store.updateItem(vehicleId, existing.id, data); else Store.addItem(vehicleId, data);
+      var extra = {
+        cost: parseCost(document.getElementById('fICost').value),
+        workshop: document.getElementById('fIWorkshop').value.trim()
+      };
+      if(isEdit) Store.updateItem(vehicleId, existing.id, data, extra); else Store.addItem(vehicleId, data, extra);
       closeModal();
     });
     if(isEdit){
@@ -775,6 +828,11 @@
           '<div class="field"><label>Data wykonania</label><input id="fDoneDate" type="date" value="'+todayISO()+'"></div>'+
           '<div class="field"><label>Przebieg</label><input id="fDoneKm" type="number" value="'+(v?v.mileage:'')+'"></div>'+
         '</div>'+
+        '<div class="field-row">'+
+          '<div class="field"><label>Koszt (zł)</label><input id="fDoneCost" type="text" inputmode="decimal" placeholder="np. 350,00"></div>'+
+          '<div class="field"><label>Warsztat</label><input id="fDoneWorkshop" placeholder="np. Auto-Serwis Kowalski"></div>'+
+        '</div>'+
+        '<div class="field"><label>Notatka</label><input id="fDoneNote" placeholder="np. olej Castrol 5W-30, 4,5 l"></div>'+
       '</div>'+
       '<div class="modal-foot"><span></span><button class="btn btn-accent" id="confirmDoneBtn">Zapisz</button></div>';
     openModal(html);
@@ -782,7 +840,10 @@
     document.getElementById('confirmDoneBtn').addEventListener('click', function(){
       var entry = {
         date: document.getElementById('fDoneDate').value || todayISO(),
-        mileage: parseInt(document.getElementById('fDoneKm').value,10) || item.lastMileage
+        mileage: parseInt(document.getElementById('fDoneKm').value,10) || item.lastMileage,
+        cost: parseCost(document.getElementById('fDoneCost').value),
+        workshop: document.getElementById('fDoneWorkshop').value.trim(),
+        note: document.getElementById('fDoneNote').value.trim()
       };
       Store.addHistoryEntry(vehicleId, item.id, entry);
       closeModal();
@@ -791,22 +852,40 @@
 
   // Okno z listą wszystkich wymian danej pozycji (od najnowszej)
   function historyModal(vehicleId, item){
+    var total = 0, hasCost = false;
     var rows = item.history.map(function(h){
       var bits = [fmtDate(h.date)];
       if(h.mileage!=null) bits.push(fmtNum(h.mileage)+' km');
+      if(h.cost!=null){ bits.push('<b>'+fmtPLN(h.cost)+'</b>'); total += h.cost; hasCost = true; }
+      // druga linijka: warsztat i notatka (jeśli są)
+      var extraBits = [];
+      if(h.workshop) extraBits.push(escapeHtml(h.workshop));
+      if(h.note) extraBits.push(escapeHtml(h.note));
       return '<li class="history-row">'+
-        '<span>'+bits.join(' · ')+'</span>'+
-        '<button class="icon-btn danger" data-del-entry="'+h.id+'" title="Usuń wpis">'+icon('trash')+'</button>'+
+        '<div class="history-main"><span>'+bits.join(' · ')+'</span>'+
+          (extraBits.length ? '<span class="history-extra">'+extraBits.join(' · ')+'</span>' : '')+
+        '</div>'+
+        '<div class="item-actions">'+
+          '<button class="icon-btn" data-edit-entry="'+h.id+'" title="Edytuj wpis">'+icon('pencil')+'</button>'+
+          '<button class="icon-btn danger" data-del-entry="'+h.id+'" title="Usuń wpis">'+icon('trash')+'</button>'+
+        '</div>'+
       '</li>';
     }).join('');
     var html =
       '<div class="modal-head"><h3>Historia</h3><button class="icon-btn" data-close>'+icon('x')+'</button></div>'+
       '<div class="modal-body">'+
-        '<p style="margin:0; color:var(--ink-soft); font-size:13.5px;">'+escapeHtml(item.name)+'</p>'+
+        '<p style="margin:0; color:var(--ink-soft); font-size:13.5px;">'+escapeHtml(item.name)+
+          (hasCost ? ' · Razem: <b style="color:var(--ink)">'+fmtPLN(total)+'</b>' : '')+'</p>'+
         (rows ? '<ul class="history-list">'+rows+'</ul>' : '<p class="item-empty">Brak wpisów</p>')+
       '</div>';
     openModal(html);
     document.querySelector('[data-close]').addEventListener('click', closeModal);
+    document.querySelectorAll('[data-edit-entry]').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        var entry = item.history.find(function(h){ return h.id===btn.getAttribute('data-edit-entry'); });
+        if(entry) entryModal(vehicleId, item, entry);
+      });
+    });
     document.querySelectorAll('[data-del-entry]').forEach(function(btn){
       btn.addEventListener('click', function(){
         var entryId = btn.getAttribute('data-del-entry');
@@ -815,6 +894,39 @@
           historyModal(vehicleId, item); // pokazujemy historię ponownie, już bez usuniętego wpisu
         });
       });
+    });
+  }
+
+  // Edycja jednego wpisu z historii (np. dopisanie kosztu do starej wymiany)
+  function entryModal(vehicleId, item, entry){
+    var html =
+      '<div class="modal-head"><h3>Edytuj wpis</h3><button class="icon-btn" data-close>'+icon('x')+'</button></div>'+
+      '<div class="modal-body">'+
+        '<p style="margin:0; color:var(--ink-soft); font-size:13.5px;">'+escapeHtml(item.name)+'</p>'+
+        '<div class="field-row">'+
+          '<div class="field"><label>Data</label><input id="fEDate" type="date" value="'+(entry.date||'')+'"></div>'+
+          '<div class="field"><label>Przebieg</label><input id="fEKm" type="number" value="'+(entry.mileage!=null?entry.mileage:'')+'" placeholder="km"></div>'+
+        '</div>'+
+        '<div class="field-row">'+
+          '<div class="field"><label>Koszt (zł)</label><input id="fECost" type="text" inputmode="decimal" value="'+costInputValue(entry.cost)+'" placeholder="np. 350,00"></div>'+
+          '<div class="field"><label>Warsztat</label><input id="fEWorkshop" value="'+escapeHtml(entry.workshop||'')+'" placeholder="np. Auto-Serwis Kowalski"></div>'+
+        '</div>'+
+        '<div class="field"><label>Notatka</label><input id="fENote" value="'+escapeHtml(entry.note||'')+'" placeholder="np. olej Castrol 5W-30, 4,5 l"></div>'+
+      '</div>'+
+      '<div class="modal-foot"><span></span><button class="btn btn-accent" id="saveEntryBtn">Zapisz</button></div>';
+    openModal(html);
+    // zamknięcie krzyżykiem wraca do listy historii
+    document.querySelector('[data-close]').addEventListener('click', function(){ historyModal(vehicleId, item); });
+    document.getElementById('saveEntryBtn').addEventListener('click', function(){
+      var kmVal = document.getElementById('fEKm').value;
+      Store.updateHistoryEntry(vehicleId, item.id, entry.id, {
+        date: document.getElementById('fEDate').value || null,
+        mileage: kmVal!=='' ? parseInt(kmVal,10) : null,
+        cost: parseCost(document.getElementById('fECost').value),
+        workshop: document.getElementById('fEWorkshop').value.trim(),
+        note: document.getElementById('fENote').value.trim()
+      });
+      historyModal(vehicleId, item);
     });
   }
 

@@ -40,7 +40,7 @@ Karol, 18 lat, uczy się programowania (podstawy JavaScript). Pracuje w warsztac
 
 ### Etap 2 — brakujące funkcje dla kierowcy
 - [x] Pełna historia każdej pozycji (wszystkie wymiany, nie tylko ostatnia).
-- [ ] Koszt, warsztat i notatka przy każdym wpisie; podsumowanie kosztów auta.
+- [x] Koszt, warsztat i notatka przy każdym wpisie; podsumowanie kosztów auta.
 - [ ] Eksport historii do PDF (przydatne przy sprzedaży auta).
 - [ ] Eksport/import kopii zapasowej (plik JSON).
 
