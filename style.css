@@ -140,7 +140,7 @@
     border:none; background:transparent; color:var(--ink); width:120px; padding:0;
   }
   .mileage-row .unit{font-family:var(--font-mono); color:var(--ink-soft); font-size:14px;}
-  .mileage-actions{display:flex; gap:8px; align-items:center;}
+  .mileage-actions{display:flex; flex-wrap:wrap; gap:8px; align-items:center;}
   .vehicle-meta-line{font-size:12.5px; color:var(--ink-soft); display:flex; gap:10px; flex-wrap:wrap;}
 
   .gauge-tiles{display:grid; grid-template-columns:repeat(3,1fr); gap:10px;}
@@ -322,3 +322,26 @@
   }
   .toast-show{opacity:1; transform:translateX(-50%) translateY(0);}
   .toast-error{background:var(--danger); color:#fff;}
+
+  /* ---------- eksport PDF (wydruk) ---------- */
+  .check-row{display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer;}
+  .check-row input{width:18px; height:18px;}
+
+  #printRoot{display:none;}  /* na ekranie wydruku nie widać */
+
+  @media print{
+    /* chowamy całą aplikację, zostaje tylko wydruk — zawsze czarny tekst na białym tle */
+    body > *:not(#printRoot){display:none !important;}
+    html, body{background:#fff !important; color:#000 !important;}
+    #printRoot{display:block; font-family:var(--font-body); font-size:11pt; color:#000;}
+    #printRoot h1{font-family:var(--font-display); font-size:22pt; margin:0 0 4pt;}
+    #printRoot p{margin:0 0 4pt;}
+    #printRoot .soft{color:#555;}
+    #printRoot table{width:100%; border-collapse:collapse; margin-top:10pt;}
+    #printRoot th, #printRoot td{border-bottom:1px solid #bbb; padding:5pt 6pt; text-align:left; vertical-align:top;}
+    #printRoot th{font-size:9pt; text-transform:uppercase; letter-spacing:.04em; border-bottom:1.5px solid #000;}
+    #printRoot .num{text-align:right; white-space:nowrap;}
+    #printRoot tr{break-inside:avoid;}  /* wiersz nie dzieli się między stronami */
+    #printRoot tfoot td{font-weight:600; border-top:1.5px solid #000; border-bottom:none;}
+    @page{margin:14mm;}
+  }

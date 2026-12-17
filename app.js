@@ -502,7 +502,7 @@
     html += '<div class="mileage-card">';
     html += '<div class="card-label">Aktualny przebieg</div>';
     html += '<div class="mileage-row"><input type="number" id="mileageInput" value="'+vehicleMileage+'" min="0" step="1"><span class="unit">km</span></div>';
-    html += '<div class="mileage-actions"><button class="btn btn-accent" id="saveMileageBtn">Zapisz przebieg</button><button class="btn btn-ghost" data-edit-vehicle="'+v.id+'">'+icon('pencil','width="14" height="14"')+' Edytuj pojazd</button></div>';
+    html += '<div class="mileage-actions"><button class="btn btn-accent" id="saveMileageBtn">Zapisz przebieg</button><button class="btn btn-ghost" data-edit-vehicle="'+v.id+'">'+icon('pencil','width="14" height="14"')+' Edytuj pojazd</button><button class="btn btn-ghost" data-export-pdf="'+v.id+'">Eksport PDF</button></div>';
     var vTypeLabel = (VTYPE_BY_ID[vType(v)]||{}).label || '';
     html += '<div class="vehicle-meta-line"><span>'+escapeHtml(v.name||'')+'</span>'+(vTypeLabel?('<span>'+escapeHtml(vTypeLabel)+'</span>'):'')+(v.year?('<span>Rok '+v.year+'</span>'):'')+'</div>';
     html += '</div>';
@@ -930,6 +930,84 @@
     });
   }
 
+  /* ============ EKSPORT DO PDF ============
+     Nie tworzymy pliku PDF sami. Układamy wydruk w #printRoot i otwieramy okno
+     drukowania przeglądarki — tam wybiera się „Zapisz jako PDF”. */
+
+  // Wszystkie wpisy auta (ze wszystkich pozycji) w jednej liście, od najnowszego
+  function vehicleEntries(vehicleId){
+    var list = [];
+    (state.itemsByVehicle[vehicleId]||[]).forEach(function(it){
+      (it.history||[]).forEach(function(h){
+        list.push({date:h.date, mileage:h.mileage, name:it.name, itemNote:it.notes, workshop:h.workshop, note:h.note, cost:h.cost});
+      });
+    });
+    list.sort(function(a,b){
+      if(!a.date && !b.date) return 0;
+      if(!a.date) return 1;   // wpisy bez daty na koniec
+      if(!b.date) return -1;
+      if(a.date!==b.date) return a.date < b.date ? 1 : -1;
+      return (b.mileage||0) - (a.mileage||0);
+    });
+    return list;
+  }
+
+  function exportModal(vehicle){
+    if(!vehicleEntries(vehicle.id).length){ showToast('Brak wpisów do eksportu'); return; }
+    var html =
+      '<div class="modal-head"><h3>Eksport PDF</h3><button class="icon-btn" data-close>'+icon('x')+'</button></div>'+
+      '<div class="modal-body">'+
+        '<p style="margin:0; color:var(--ink-soft); font-size:13.5px;">Otworzy się okno drukowania. Jako drukarkę wybierz „Zapisz jako PDF”.</p>'+
+        '<label class="check-row"><input type="checkbox" id="fPrintCosts"> Pokaż koszty</label>'+
+      '</div>'+
+      '<div class="modal-foot"><span></span><button class="btn btn-accent" id="printBtn">Drukuj / zapisz PDF</button></div>';
+    openModal(html);
+    document.querySelector('[data-close]').addEventListener('click', closeModal);
+    document.getElementById('printBtn').addEventListener('click', function(){
+      var showCosts = document.getElementById('fPrintCosts').checked;
+      closeModal();
+      printHistory(vehicle, showCosts);
+    });
+  }
+
+  function printHistory(v, showCosts){
+    var entries = vehicleEntries(v.id);
+    var total = 0;
+    var rows = entries.map(function(e){
+      if(e.cost!=null) total += e.cost;
+      return '<tr>'+
+        '<td>'+fmtDate(e.date)+'</td>'+
+        '<td class="num">'+(e.mileage!=null ? fmtNum(e.mileage)+' km' : '–')+'</td>'+
+        '<td>'+escapeHtml(e.name)+(e.itemNote ? ' <span class="soft">('+escapeHtml(e.itemNote)+')</span>' : '')+'</td>'+
+        '<td>'+escapeHtml(e.workshop||'')+'</td>'+
+        '<td>'+escapeHtml(e.note||'')+'</td>'+
+        (showCosts ? '<td class="num">'+(e.cost!=null ? fmtPLN(e.cost) : '')+'</td>' : '')+
+      '</tr>';
+    }).join('');
+    var meta = [escapeHtml(v.plate||'brak tablic')];
+    if(v.year) meta.push('rok '+v.year);
+    meta.push('przebieg '+fmtNum(v.mileage||0)+' km');
+
+    document.getElementById('printRoot').innerHTML =
+      '<h1>Historia serwisowa</h1>'+
+      '<p class="print-car"><b>'+escapeHtml(v.name||'')+'</b> · '+meta.join(' · ')+'</p>'+
+      '<p class="soft">Stan na '+fmtDate(todayISO())+' · Car Note</p>'+
+      '<table>'+
+        '<thead><tr><th>Data</th><th class="num">Przebieg</th><th>Co zrobiono</th><th>Warsztat</th><th>Notatka</th>'+(showCosts?'<th class="num">Koszt</th>':'')+'</tr></thead>'+
+        '<tbody>'+rows+'</tbody>'+
+        (showCosts ? '<tfoot><tr><td colspan="5">Razem</td><td class="num">'+fmtPLN(total)+'</td></tr></tfoot>' : '')+
+      '</table>';
+
+    // Tytuł strony staje się proponowaną nazwą pliku PDF — po wydruku wracamy do starego
+    var oldTitle = document.title;
+    document.title = 'Historia serwisowa – '+(v.plate||v.name||'pojazd');
+    window.addEventListener('afterprint', function restore(){
+      document.title = oldTitle;
+      window.removeEventListener('afterprint', restore);
+    });
+    window.print();
+  }
+
   /* ============ EVENTS ============ */
   document.addEventListener('click', function(e){
     var t;
@@ -980,6 +1058,11 @@
       var marr = state.itemsByVehicle[mvid]||[];
       var mitem = marr.find(function(x){return x.id===miid;});
       if(mitem) markDoneModal(mvid, mitem);
+      return;
+    }
+    if((t=e.target.closest('[data-export-pdf]'))){
+      var pv = state.vehicles.find(function(x){return x.id===t.getAttribute('data-export-pdf');});
+      if(pv) exportModal(pv);
       return;
     }
     if((t=e.target.closest('[data-history]'))){
